@@ -45,6 +45,23 @@ async function isExecutable(path: string, platform = process.platform): Promise<
     .then(() => true, () => false);
 }
 
+function windowsProfileRoots(home: string, environment: NodeJS.ProcessEnv): string[] {
+  const appData = environment.APPDATA ?? join(home, "AppData", "Roaming");
+  const localAppData = environment.LOCALAPPDATA ?? join(home, "AppData", "Local");
+  return [
+    join(appData, "Claude-3p"),
+    join(appData, "Claude"),
+    join(localAppData, "Claude-3p"),
+    join(localAppData, "Claude"),
+  ];
+}
+
+async function newestFirst(root: string): Promise<string[]> {
+  return (await readdir(root)).sort((left, right) => (
+    right.localeCompare(left, undefined, { numeric: true })
+  ));
+}
+
 function credentialRoots(
   home: string,
   environment: NodeJS.ProcessEnv,
@@ -57,8 +74,9 @@ function credentialRoots(
     ];
   }
   if (platform === "win32") {
-    const appData = environment.APPDATA ?? join(home, "AppData", "Roaming");
-    return [join(appData, "Claude-3p"), join(appData, "Claude")];
+    // The MSIX build of Claude Desktop keeps its profile under LocalAppData
+    // (--user-data-dir=%LOCALAPPDATA%\Claude-3p) rather than roaming AppData.
+    return windowsProfileRoots(home, environment);
   }
   const configHome = environment.XDG_CONFIG_HOME ?? join(home, ".config");
   return [join(configHome, "Claude-3p"), join(configHome, "Claude")];
@@ -114,7 +132,12 @@ export function applyClaudeHostCredentials(environment: NodeJS.ProcessEnv, path:
   environment.CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH = "1";
 }
 
-async function bundledClaudeCandidates(home: string, platform = process.platform): Promise<string[]> {
+async function bundledClaudeCandidates(
+  home: string,
+  platform = process.platform,
+  environment: NodeJS.ProcessEnv = process.env,
+): Promise<string[]> {
+  if (platform === "win32") return windowsBundledClaudeCandidates(home, environment);
   if (platform !== "darwin") return [];
   const roots = [
     join(home, "Library", "Application Support", "Claude-3p", "claude-code"),
@@ -124,14 +147,45 @@ async function bundledClaudeCandidates(home: string, platform = process.platform
   for (const root of roots) {
     let versions: string[];
     try {
-      versions = (await readdir(root)).sort((left, right) => (
-        right.localeCompare(left, undefined, { numeric: true })
-      ));
+      versions = await newestFirst(root);
     } catch {
       continue;
     }
     for (const version of versions) {
       candidates.push(join(root, version, "claude.app", "Contents", "MacOS", "claude"));
+    }
+  }
+  return candidates;
+}
+
+/**
+ * Claude Desktop on Windows unpacks its CLI as
+ * `<profile>\claude-code\<version>\<build>\claude.exe` (older builds omit `<build>`).
+ */
+async function windowsBundledClaudeCandidates(
+  home: string,
+  environment: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  const candidates: string[] = [];
+  for (const profile of windowsProfileRoots(home, environment)) {
+    const root = join(profile, "claude-code");
+    let versions: string[];
+    try {
+      versions = await newestFirst(root);
+    } catch {
+      continue;
+    }
+    for (const version of versions) {
+      candidates.push(join(root, version, "claude.exe"));
+      let builds: string[];
+      try {
+        builds = await newestFirst(join(root, version));
+      } catch {
+        continue;
+      }
+      for (const build of builds) {
+        if (build.toLowerCase() !== "claude.exe") candidates.push(join(root, version, build, "claude.exe"));
+      }
     }
   }
   return candidates;
@@ -159,7 +213,7 @@ export async function findClaudeExecutable(
         join(home, ".local", "bin", "claude.bat"),
       ]
     : [join(home, ".local", "bin", "claude"), join(home, ".claude", "local", "claude")];
-  const bundled = await bundledClaudeCandidates(home, platform);
+  const bundled = await bundledClaudeCandidates(home, platform, environment);
   for (const candidate of [...configured, ...bundled, ...local, ...pathCandidates]) {
     if (await isExecutable(candidate, platform)) return candidate;
   }
