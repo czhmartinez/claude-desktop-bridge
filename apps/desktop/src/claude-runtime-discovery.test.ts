@@ -93,4 +93,59 @@ describe("Claude runtime discovery privacy", () => {
     await expect(findClaudeHostCredentials({ APPDATA: appData }, home, undefined, "win32"))
       .resolves.toBe(credential);
   });
+
+  it("finds Host Credentials in the LocalAppData profile used by the MSIX build", async () => {
+    const home = await mkdtemp(join(tmpdir(), "bridge-credentials-msix-"));
+    directories.push(home);
+    const appData = join(home, "AppData", "Roaming");
+    const localAppData = join(home, "AppData", "Local");
+    const root = join(localAppData, "Claude-3p");
+    const credential = join(root, "host-creds-msix.json");
+    await mkdir(root, { recursive: true });
+    await writeFile(credential, "{}\n", "utf8");
+
+    await expect(findClaudeHostCredentials(
+      { APPDATA: appData, LOCALAPPDATA: localAppData },
+      home,
+      undefined,
+      "win32",
+    )).resolves.toBe(credential);
+  });
+
+  it("discovers the newest CLI bundled with Windows Claude-3p Desktop", async () => {
+    const home = await mkdtemp(join(tmpdir(), "bridge-runtime-windows-bundled-"));
+    directories.push(home);
+    const localAppData = join(home, "AppData", "Local");
+    const root = join(localAppData, "Claude-3p", "claude-code");
+    const older = join(root, "2.1.9", "0123abcd", "claude.exe");
+    const newer = join(root, "2.1.10", "4567cdef", "claude.exe");
+    for (const executable of [older, newer]) {
+      await mkdir(join(executable, ".."), { recursive: true });
+      await writeFile(executable, "", "utf8");
+    }
+
+    await expect(findClaudeExecutable(
+      { PATH: "", APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: localAppData },
+      home,
+      "win32",
+    )).resolves.toBe(newer);
+  });
+
+  it("still prefers an explicitly configured CLI over the Windows bundled one", async () => {
+    const home = await mkdtemp(join(tmpdir(), "bridge-runtime-windows-configured-"));
+    directories.push(home);
+    const localAppData = join(home, "AppData", "Local");
+    const bundled = join(localAppData, "Claude-3p", "claude-code", "2.1.10", "4567cdef", "claude.exe");
+    const configured = join(home, "tools", "claude.exe");
+    for (const executable of [bundled, configured]) {
+      await mkdir(join(executable, ".."), { recursive: true });
+      await writeFile(executable, "", "utf8");
+    }
+
+    await expect(findClaudeExecutable(
+      { PATH: "", LOCALAPPDATA: localAppData, BRIDGE_CLAUDE_PATH: configured },
+      home,
+      "win32",
+    )).resolves.toBe(configured);
+  });
 });
