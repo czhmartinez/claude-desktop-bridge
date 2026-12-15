@@ -310,7 +310,13 @@ export async function scanClaudeCatalog(
     const active = activeProcesses.find((candidate) => candidate.cwd);
     const processState = processSummary(activeProcesses);
     const cwd = active?.cwd ?? desktopSession.cwd;
-    const projectName = basename(cwd) || cwd;
+    const remoteHost = desktopSession.remoteHost;
+    const folderName = basename(cwd) || cwd;
+    // SSH sessions: name the machine, and keep the same path on different hosts apart.
+    const projectName = remoteHost ? `${remoteHost.label} · ${folderName}` : folderName;
+    const projectId = remoteHost
+      ? projectIdForCwd(`ssh:${remoteHost.key}:${cwd}`, platform)
+      : projectIdForCwd(cwd, platform);
     const transcriptPath = await findClaudeTranscriptFile(paths.projects, desktopSession.cliSessionId, cwd);
     const transcriptMtimeMs = transcriptPath
       ? await stat(transcriptPath).then((metadata) => metadata.mtimeMs, () => 0)
@@ -321,7 +327,7 @@ export async function scanClaudeCatalog(
     sessions.push({
       sessionId: desktopSession.cliSessionId,
       desktopSessionId: desktopSession.sessionId,
-      projectId: projectIdForCwd(cwd, platform),
+      projectId,
       projectName,
       cwd,
       title: desktopSession.title || projectName,
