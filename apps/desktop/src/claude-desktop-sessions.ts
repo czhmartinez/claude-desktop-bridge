@@ -1,5 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { BridgeEffort } from "@bridge/protocol";
 
 interface DesktopSessionFile {
@@ -14,10 +14,19 @@ interface DesktopSessionFile {
   model?: unknown;
   effort?: unknown;
   sessionSettings?: unknown;
+  sshConfig?: unknown;
 }
 
 export type ClaudeSessionEffort = BridgeEffort;
 export type ClaudeDesktopProfile = "claude" | "claude-3p" | "unknown";
+
+/** The SSH machine a Desktop session runs on, when it is not this computer. */
+export interface ClaudeDesktopRemoteHost {
+  /** Display name: the SSH connection's name in Claude Desktop, else the host without the user. */
+  label: string;
+  /** Stable identity (`user@host:port`); internal only, used to keep projects on different hosts apart. */
+  key: string;
+}
 
 export interface ClaudeDesktopSession {
   sessionId: string;
@@ -31,6 +40,7 @@ export interface ClaudeDesktopSession {
   effort?: ClaudeSessionEffort;
   profile: ClaudeDesktopProfile;
   ultracode?: boolean;
+  remoteHost?: ClaudeDesktopRemoteHost;
 }
 
 function parseEffort(value: unknown): ClaudeSessionEffort | undefined {
@@ -54,6 +64,45 @@ function parseUltracode(value: unknown): boolean | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const ultracode = (value as Record<string, unknown>).ultracode;
   return typeof ultracode === "boolean" ? ultracode : undefined;
+}
+
+function sshAddress(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { sshHost, sshPort } = value as Record<string, unknown>;
+  if (typeof sshHost !== "string" || !sshHost.trim()) return undefined;
+  return `${sshHost.trim()}:${typeof sshPort === "number" ? sshPort : 22}`;
+}
+
+/** Names the user gave their SSH connections, from `ssh_configs.json` beside the sessions folder. */
+async function readSshConnectionNames(sessionsRoot: string): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  let value: unknown;
+  try {
+    value = JSON.parse(await readFile(join(dirname(sessionsRoot), "ssh_configs.json"), "utf8"));
+  } catch {
+    return names;
+  }
+  const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+  const configs = Array.isArray(value) ? value : Array.isArray(record.configs) ? record.configs : [];
+  for (const config of configs) {
+    if (typeof config !== "object" || config === null) continue;
+    const name = (config as Record<string, unknown>).name;
+    const address = sshAddress(config);
+    if (address && typeof name === "string" && name.trim() && !names.has(address)) {
+      names.set(address, name.trim());
+    }
+  }
+  return names;
+}
+
+function remoteHostFor(
+  sshConfig: unknown,
+  names: Map<string, string>,
+): ClaudeDesktopRemoteHost | undefined {
+  const key = sshAddress(sshConfig);
+  if (!key) return undefined;
+  const host = (sshConfig as { sshHost: string }).sshHost.trim().replace(/^[^@]*@/u, "");
+  return { key, label: names.get(key) ?? host };
 }
 
 async function collectJsonFiles(root: string, depth = 3): Promise<string[]> {
@@ -82,6 +131,15 @@ export async function listClaudeDesktopSessions(roots: string[]): Promise<Claude
     (await collectJsonFiles(root)).map((file) => ({ file, root }))
   )))).flat();
   const sessions: ClaudeDesktopSession[] = [];
+  const connectionNames = new Map<string, Promise<Map<string, string>>>();
+  const namesFor = (root: string) => {
+    let names = connectionNames.get(root);
+    if (!names) {
+      names = readSshConnectionNames(root);
+      connectionNames.set(root, names);
+    }
+    return names;
+  };
   for (const { file, root } of files) {
     let value: DesktopSessionFile;
     try {
@@ -100,6 +158,9 @@ export async function listClaudeDesktopSessions(roots: string[]): Promise<Claude
     const lastActivityAt = typeof value.lastActivityAt === "number" ? value.lastActivityAt : lastFocusedAt;
     const effort = parseEffort(value.effort);
     const ultracode = parseUltracode(value.sessionSettings);
+    const remoteHost = value.sshConfig === undefined
+      ? undefined
+      : remoteHostFor(value.sshConfig, await namesFor(root));
     sessions.push({
       sessionId: value.sessionId,
       cliSessionId: value.cliSessionId,
@@ -112,6 +173,7 @@ export async function listClaudeDesktopSessions(roots: string[]): Promise<Claude
       ...(typeof value.model === "string" && value.model.trim() ? { model: value.model.trim() } : {}),
       ...(effort ? { effort } : {}),
       ...(ultracode !== undefined ? { ultracode } : {}),
+      ...(remoteHost ? { remoteHost } : {}),
     });
   }
   return sessions.sort((left, right) => (

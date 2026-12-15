@@ -11,6 +11,45 @@ afterEach(async () => {
 });
 
 describe("Claude Desktop session catalog", () => {
+  it("labels SSH sessions with the connection name, falling back to the host", async () => {
+    const profile = await mkdtemp(join(tmpdir(), "bridge-desktop-ssh-"));
+    directories.push(profile);
+    const root = join(profile, "claude-code-sessions");
+    await mkdir(root, { recursive: true });
+    await Promise.all([
+      writeFile(join(profile, "ssh_configs.json"), JSON.stringify({
+        configs: [{ id: "a", name: "build box", sshHost: "dev@10.0.0.5", sshPort: 2222 }],
+      })),
+      writeFile(join(root, "local_named.json"), JSON.stringify({
+        sessionId: "local_named",
+        cliSessionId: "named",
+        cwd: "/srv/app",
+        lastFocusedAt: 300,
+        sshConfig: { sshHost: "dev@10.0.0.5", sshPort: 2222 },
+      })),
+      writeFile(join(root, "local_unnamed.json"), JSON.stringify({
+        sessionId: "local_unnamed",
+        cliSessionId: "unnamed",
+        cwd: "/srv/app",
+        lastFocusedAt: 200,
+        sshConfig: { sshHost: "root@10.0.0.6" },
+      })),
+      writeFile(join(root, "local_here.json"), JSON.stringify({
+        sessionId: "local_here",
+        cliSessionId: "here",
+        cwd: "/srv/app",
+        lastFocusedAt: 100,
+      })),
+    ]);
+
+    const sessions = await listClaudeDesktopSessions([root]);
+    expect(sessions.map((session) => session.remoteHost)).toEqual([
+      { label: "build box", key: "dev@10.0.0.5:2222" },
+      { label: "10.0.0.6", key: "root@10.0.0.6:22" },
+      undefined,
+    ]);
+  });
+
   it("reads session metadata without opening or controlling Claude", async () => {
     const root = await mkdtemp(join(tmpdir(), "bridge-desktop-session-"));
     directories.push(root);

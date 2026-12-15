@@ -149,4 +149,41 @@ describe("Claude session process catalog", () => {
     });
     expect(JSON.stringify(catalog.sessions[0])).not.toContain(desktopSessions);
   });
+
+  it("names SSH projects after their host and keeps the same path on two hosts apart", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bridge-session-ssh-catalog-"));
+    directories.push(root);
+    const desktopSessions = join(root, "Claude-3p", "claude-code-sessions");
+    await mkdir(desktopSessions, { recursive: true });
+    await Promise.all([
+      writeFile(join(root, "Claude-3p", "ssh_configs.json"), JSON.stringify({
+        configs: [{ id: "a", name: "build box", sshHost: "dev@10.0.0.5", sshPort: 2222 }],
+      })),
+      writeFile(join(desktopSessions, "local_a.json"), JSON.stringify({
+        sessionId: "local-a",
+        cliSessionId: "33333333-3333-4333-8333-333333333333",
+        cwd: "/srv/app",
+        lastFocusedAt: 30,
+        sshConfig: { sshHost: "dev@10.0.0.5", sshPort: 2222 },
+      })),
+      writeFile(join(desktopSessions, "local_b.json"), JSON.stringify({
+        sessionId: "local-b",
+        cliSessionId: "44444444-4444-4444-8444-444444444444",
+        cwd: "/srv/app",
+        lastFocusedAt: 20,
+        sshConfig: { sshHost: "root@10.0.0.6", sshPort: 22 },
+      })),
+    ]);
+    process.env.BRIDGE_DISABLE_PROCESS_SCAN = "1";
+
+    const catalog = await scanClaudeCatalog({
+      sessions: join(root, "sessions"),
+      tasks: join(root, "tasks"),
+      projects: join(root, "projects"),
+      desktopSessions: [desktopSessions],
+    });
+    expect(catalog.projects.map((project) => project.name)).toEqual(["build box · app", "10.0.0.6 · app"]);
+    expect(new Set(catalog.projects.map((project) => project.projectId)).size).toBe(2);
+    expect(catalog.projects.every((project) => project.projectId !== projectIdForCwd("/srv/app"))).toBe(true);
+  });
 });

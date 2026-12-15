@@ -673,8 +673,9 @@ export class SessionBroker extends EventEmitter {
         runtimeId: "claude-desktop",
         nativeSessionId: sessionId,
         ...(desktopSessionId ? { desktopSessionId } : {}),
-        projectId: projectIdForCwd(cwd),
-        projectName: basename(cwd) || cwd,
+        // The catalog already names SSH projects after their host; keep that grouping.
+        projectId: source?.projectId ?? projectIdForCwd(cwd),
+        projectName: source?.projectName ?? (basename(cwd) || cwd),
         cwd,
         title: source?.title
           ?? bridge?.title
