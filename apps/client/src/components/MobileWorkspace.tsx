@@ -66,6 +66,7 @@ import {
   expandProject,
   toggleCollapsedProject,
 } from "../lib/project-groups.js";
+import { summarizeMobileSessions, type MobileSessionFilter } from "../lib/mobile-session-filter.js";
 import { registerMobileBackHandler } from "../lib/mobile-back-navigation.js";
 import { desktopRuntimeId, desktopRuntimeName, isNativeRuntimeId, runtimeProviderLabel } from "../lib/runtime-labels.js";
 import { useStreamEntrance } from "../lib/stream-entrance.js";
@@ -1009,6 +1010,7 @@ export function MobileWorkspace({
   const [selectedSessionId, setSelectedSessionId] = useState<string>();
   const [sessionView, setSessionView] = useState<"conversation" | "evidence">("conversation");
   const [search, setSearch] = useState("");
+  const [sessionFilter, setSessionFilter] = useState<MobileSessionFilter>("all");
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<BridgeAttachment[]>([]);
   const [sending, setSending] = useState(false);
@@ -1076,15 +1078,18 @@ export function MobileWorkspace({
   )), [timeline]);
   const streamEntering = useStreamEntrance(selectedSessionId, streamKeys);
   const activity = useMemo(() => sessionActivity(selectedSession, items), [selectedSession, items]);
-  const grouped = useMemo(() => {
+  const sessionBuckets = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
-    const filtered = sessions.filter((session) => (
-      !session.archivedAt
-      && (runtimeFilter === "all" || desktopRuntimeId(session) === runtimeFilter)
+    const matching = sessions.filter((session) => (
+      (runtimeFilter === "all" || desktopRuntimeId(session) === runtimeFilter)
       && (!query || `${session.title}\n${session.projectName}\n${session.cwd}`.toLocaleLowerCase().includes(query))
     ));
+    return summarizeMobileSessions(matching, permissions);
+  }, [runtimeFilter, search, sessions, permissions]);
+  const visibleSessions = sessionBuckets[sessionFilter];
+  const grouped = useMemo(() => {
     const groups = new Map<string, BridgeSessionInfo[]>();
-    for (const session of filtered) {
+    for (const session of visibleSessions) {
       const list = groups.get(session.projectId) ?? [];
       list.push(session);
       groups.set(session.projectId, list);
@@ -1093,7 +1098,7 @@ export function MobileWorkspace({
       project: snapshot?.projects.find((project) => project.projectId === projectId),
       sessions: projectSessions,
     }));
-  }, [runtimeFilter, search, sessions, snapshot?.projects]);
+  }, [visibleSessions, snapshot?.projects]);
   const archivedSessions = useMemo(() => sessions.filter((session) => (
     Boolean(session.archivedAt) && (runtimeFilter === "all" || desktopRuntimeId(session) === runtimeFilter)
   )), [runtimeFilter, sessions]);
@@ -1995,6 +2000,23 @@ export function MobileWorkspace({
           <Search size={17} />
           <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索项目或会话" />
         </label>
+        {snapshot && (
+          <nav className="runtime-filter mobile-session-status-filter" aria-label="会话状态筛选">
+            {([
+              ["all", "全部会话"], ["approval", "待审批"], ["active", "进行中"],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={sessionFilter === value ? "active" : ""}
+                aria-pressed={sessionFilter === value}
+                onClick={() => setSessionFilter(value)}
+              >
+                {label} <span>{sessionBuckets[value].length}</span>
+              </button>
+            ))}
+          </nav>
+        )}
         <div className="project-list-toolbar">
           <span>{groupedProjectIds.length} 个项目</span>
           <div>
@@ -2038,8 +2060,12 @@ export function MobileWorkspace({
         )}
         {snapshot && grouped.length === 0 && (
           <div className="session-catalog-loading">
-            <strong>{search ? "没有匹配的会话" : "暂未发现 Desktop 会话"}</strong>
-            <span>{search ? "换一个关键词试试。" : "启动目标 Desktop 后，Bridge 会自动读取其独立会话。"}</span>
+            <strong>{sessionFilter === "approval" ? "没有匹配的待审批会话" : sessionFilter === "active" ? "没有匹配的进行中会话" : search ? "没有匹配的会话" : "暂未发现 Desktop 会话"}</strong>
+            {(sessionFilter !== "all" || search) ? (
+              <button type="button" className="secondary-button" onClick={() => { setSessionFilter("all"); setSearch(""); }}>
+                查看当前运行时的全部会话
+              </button>
+            ) : <span>启动目标 Desktop 后，Bridge 会自动读取其独立会话。</span>}
           </div>
         )}
         <div className="project-groups">
@@ -2101,7 +2127,7 @@ export function MobileWorkspace({
               </section>
             );
           })}
-          {canManageSessions && archivedSessions.length > 0 && (
+          {sessionFilter === "all" && canManageSessions && archivedSessions.length > 0 && (
             <section className={`project-group archived-group ${archivedExpanded ? "expanded" : "collapsed"}`}>
               <button
                 type="button"

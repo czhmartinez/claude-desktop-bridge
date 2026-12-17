@@ -3164,6 +3164,19 @@ button:disabled {
   color: var(--faint);
 }
 
+.mobile-session-status-filter {
+  margin-bottom: 8px;
+}
+
+.mobile-session-status-filter button {
+  min-height: 44px;
+}
+
+.mobile-session-status-filter button span {
+  font-variant-numeric: tabular-nums;
+  opacity: .72;
+}
+
 .project-list-toolbar {
   display: flex;
   min-height: 34px;
